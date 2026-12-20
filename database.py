@@ -4,15 +4,31 @@ import os
 import hashlib
 import secrets
 
-DB = "smart_campus.db"
+DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "smart_campus.db")
 
 
 def load_private_config():
-    """Read private admin settings from the local .env file."""
+    """Load admin credentials from Streamlit Cloud Secrets or local .env."""
     config = {}
 
-    if os.path.exists(".env"):
-        with open(".env", "r", encoding="utf-8") as file:
+    # 1. Streamlit Cloud Secrets
+    try:
+        import streamlit as st
+
+        for key in ["ADMIN_NAME", "ADMIN_EMAIL", "ADMIN_PASSWORD"]:
+            if key in st.secrets:
+                config[key] = str(st.secrets[key])
+
+    except Exception:
+        pass
+
+    # 2. Local .env fallback
+    env_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), ".env"
+    )
+
+    if os.path.exists(env_path):
+        with open(env_path, "r", encoding="utf-8") as file:
             for line in file:
                 line = line.strip()
 
@@ -20,7 +36,10 @@ def load_private_config():
                     continue
 
                 key, value = line.split("=", 1)
-                config[key.strip()] = value.strip().strip('"').strip("'")
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+
+                config.setdefault(key, value)
 
     return config
 
@@ -47,10 +66,12 @@ def pw_hash(password, salt=None):
 def verify(password, stored):
     try:
         salt, _ = stored.split("$", 1)
+
         return secrets.compare_digest(
             pw_hash(password, salt),
             stored
         )
+
     except (ValueError, AttributeError):
         return False
 
@@ -59,9 +80,17 @@ def init_db():
 
     config = load_private_config()
 
-    admin_name = config.get("ADMIN_NAME", "").strip()
-    admin_email = config.get("ADMIN_EMAIL", "").strip().lower()
-    admin_password = config.get("ADMIN_PASSWORD", "")
+    admin_name = config.get(
+        "ADMIN_NAME", "Campus Administrator"
+    ).strip()
+
+    admin_email = config.get(
+        "ADMIN_EMAIL", ""
+    ).strip().lower()
+
+    admin_password = config.get(
+        "ADMIN_PASSWORD", ""
+    )
 
     with connect() as c:
 
@@ -96,13 +125,13 @@ def init_db():
             )
         """)
 
-        # Remove the old publicly exposed demo admin account.
+        # Remove the old demo admin account.
         c.execute(
             "DELETE FROM users WHERE email = ?",
             ("admin@smartcampus.com",)
         )
 
-        # Create the private admin account only when configured.
+        # Create or update the configured admin account.
         if admin_email and admin_password:
 
             if len(admin_password) < 10:
@@ -116,22 +145,26 @@ def init_db():
             ).fetchone()
 
             if existing:
+
                 c.execute("""
                     UPDATE users
-                    SET name = ?, password = ?, role = 'admin'
+                    SET name = ?,
+                        password = ?,
+                        role = 'admin'
                     WHERE email = ?
                 """, (
-                    admin_name or "Campus Administrator",
+                    admin_name,
                     pw_hash(admin_password),
                     admin_email
                 ))
 
             else:
+
                 c.execute("""
                     INSERT INTO users(name, email, password, role)
                     VALUES (?, ?, ?, 'admin')
                 """, (
-                    admin_name or "Campus Administrator",
+                    admin_name,
                     admin_email,
                     pw_hash(admin_password)
                 ))
@@ -160,6 +193,7 @@ def create_user(name, email, password):
 def authenticate(email, password):
 
     with connect() as c:
+
         r = c.execute(
             "SELECT * FROM users WHERE email = ?",
             (email.strip().lower(),)
@@ -202,6 +236,7 @@ def add_complaint(
 def get_user_complaints(uid):
 
     with connect() as c:
+
         return c.execute("""
             SELECT * FROM complaints
             WHERE user_id = ?
@@ -212,6 +247,7 @@ def get_user_complaints(uid):
 def get_all_complaints():
 
     with connect() as c:
+
         return c.execute("""
             SELECT complaints.*,
                    users.name AS student_name,
@@ -225,6 +261,7 @@ def get_all_complaints():
 def update_status(cid, status):
 
     with connect() as c:
+
         c.execute(
             "UPDATE complaints SET status = ? WHERE id = ?",
             (status, cid)
@@ -234,6 +271,7 @@ def update_status(cid, status):
 def save_feedback(cid, rating, feedback):
 
     with connect() as c:
+
         c.execute("""
             UPDATE complaints
             SET rating = ?, feedback = ?
